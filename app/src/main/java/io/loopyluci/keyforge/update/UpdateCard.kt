@@ -105,7 +105,7 @@ fun UpdateCard(
                 OutlinedButton(
                     onClick = {
                         val i = info
-                        if (i != null) scope.launch { runDownload(false) } else scope.launch { runCheck() }
+                        if (i != null) scope.launch { runDownload(true) } else scope.launch { runCheck() }
                     },
                     enabled = !downloading
                 ) {
