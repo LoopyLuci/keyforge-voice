@@ -83,17 +83,21 @@ object UpdateActions {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(flags)
         }
-        val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(flags)
-        }
         return try {
-            if (context.packageManager.queryIntentActivities(viewIntent, 0).isNotEmpty()) {
-                context.startActivity(viewIntent); true
-            } else if (context.packageManager.queryIntentActivities(installIntent, 0).isNotEmpty()) {
-                context.startActivity(installIntent); true
-            } else false
-        } catch (e: Exception) { false }
+            context.startActivity(viewIntent)
+            true
+        } catch (e: Exception) {
+            val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(flags)
+            }
+            try {
+                context.startActivity(installIntent)
+                true
+            } catch (e2: Exception) {
+                false
+            }
+        }
     }
 
     fun canInstall(context: Context): Boolean =
