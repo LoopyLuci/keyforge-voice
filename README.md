@@ -8,8 +8,8 @@ An on-device speech-to-text (dictation) app for Android. It runs a streaming spe
 ## Features
 
 - **On-device dictation** — streaming recognition with a small "draft" model plus a more accurate "finalizer" model for the finished text.
-- **Downloadable model packs** — choose from several English models (draft and finalizer) in the Models tab; packs are verified (size + SHA-256) after download.
-- **History** — keeps your recent transcripts locally.
+- **Downloadable model packs** — choose from several English models (draft and finalizer) in the Models tab; downloads are resumable and cancellable, and every pack is verified (size + SHA-256) after extraction before it's marked installed.
+- **History** — keeps your recent transcripts locally. Tap an entry to copy it; use **Delete** to remove a single entry or **Clear all** to wipe the list.
 - **Keyboard integration** — launched from KeyForge Keyboard, it returns the recognized text to the keyboard via an explicit-result `ResultReceiver` handoff (`from_keyboard` + `result_receiver`), so the keyboard inserts the transcript without you pasting.
 - **Device stress test** — a built-in profiling tool to check the device can handle the models.
 - **Updates** — checks its own GitHub Releases and lets you update in place.

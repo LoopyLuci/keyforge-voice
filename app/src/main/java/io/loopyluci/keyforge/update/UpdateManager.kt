@@ -84,7 +84,7 @@ object UpdateManager {
     }
 
     /** Maps v1.2.3 / release name digits to a monotonic versionCode. */
-    private fun parseVersionCode(vararg parts: String): Int {
+    internal fun parseVersionCode(vararg parts: String): Int {
         val text = parts.joinToString(" ")
         val nums = Regex("\\d+(?:\\.\\d+)*").find(text)?.value?.split('.')?.mapNotNull { it.toIntOrNull() } ?: return 0
         return nums.fold(1) { acc, p -> acc * 1000 + p }

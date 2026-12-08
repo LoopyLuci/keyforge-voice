@@ -69,20 +69,82 @@ object ModelPacks {
     fun installedSizeMb(context: Context, pack: ModelPack): Long = if (isInstalled(context, pack)) pack.files.sumOf { it.sizeBytes } / (1024 * 1024) else 0L
     fun delete(context: Context, pack: ModelPack) { packDir(context, pack.id).deleteRecursively() }
     fun sha256(file: File): String { val md = MessageDigest.getInstance("SHA-256"); file.inputStream().use { inp -> val buf = ByteArray(8192); while (true) { val n = inp.read(buf); if (n <= 0) break; md.update(buf, 0, n) } }; return md.digest().joinToString("") { "%02x".format(it) } }
-    fun download(context: Context, pack: ModelPack, onProgress: (Float) -> Unit): Result<Unit> {
+    /** Downloads the pack archive (resumable + cancellable) into a .part file. */
+    private fun downloadArchive(
+        context: Context, pack: ModelPack, onProgress: (Float) -> Unit,
+        isCancelled: () -> Boolean
+    ): Result<File> {
         return try {
             val dir = packDir(context, pack.id); dir.mkdirs()
-            val archive = File(dir, "download.tar.bz2")
-            val conn = (URL(pack.downloadUrl).openConnection() as HttpURLConnection).apply { connectTimeout = 30000; readTimeout = 60000 }
-            val total = conn.contentLengthLong.coerceAtLeast(1L)
-            conn.inputStream.use { inp -> FileOutputStream(archive).use { out -> val buf = ByteArray(64 * 1024); var done = 0L; while (true) { val n = inp.read(buf); if (n <= 0) break; out.write(buf, 0, n); done += n; onProgress(done.toFloat() / total) } } }
+            val archive = File(dir, "download.tar.bz2.part")
+            val conn = (URL(pack.downloadUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 30000; readTimeout = 60000
+            }
+            val existing = if (archive.isFile) archive.length() else 0L
+            if (existing > 0) conn.setRequestProperty("Range", "bytes=$existing-")
+            conn.connect()
+            val code = conn.responseCode
+            val resumeOk = existing > 0 && code == HttpURLConnection.HTTP_PARTIAL
+            if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                archive.delete()
+                return Result.failure(IllegalStateException("Not found: ${pack.downloadUrl}"))
+            }
+            if (code !in 200..299) {
+                archive.delete()
+                return Result.failure(IllegalStateException("HTTP $code"))
+            }
+            val total = if (resumeOk) {
+                val cl = conn.contentLengthLong
+                if (cl > 0) existing + cl else existing + pack.downloadBytes - existing
+            } else {
+                conn.contentLengthLong.coerceAtLeast(1L)
+            }
+            val out = FileOutputStream(archive, /* append = */ resumeOk)
+            try {
+                conn.inputStream.use { inp ->
+                    val buf = ByteArray(64 * 1024)
+                    var done = existing
+                    while (true) {
+                        if (isCancelled()) {
+                            archive.delete()
+                            return Result.failure(IllegalStateException("Download cancelled"))
+                        }
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+                    }
+                }
+            } finally {
+                out.close()
+            }
+            if (isCancelled()) { archive.delete(); return Result.failure(IllegalStateException("Download cancelled")) }
+            if (archive.length() != total) {
+                // Keep the partial so a retry can resume; surface a retryable error.
+                return Result.failure(IllegalStateException("Incomplete download (${archive.length()}/$total) — tap Download to resume"))
+            }
+            val finalArchive = File(dir, "download.tar.bz2")
+            if (!archive.renameTo(finalArchive)) {
+                archive.copyTo(finalArchive, overwrite = true); archive.delete()
+            }
+            Result.success(finalArchive)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** Extracts the archive and verifies every file's size + sha256. */
+    private fun extractAndVerify(context: Context, pack: ModelPack, archive: File): Result<Unit> {
+        return try {
+            val dir = packDir(context, pack.id)
             val wanted = pack.files.map { it.fileName }.toSet()
             TarArchiveInputStream(BZip2CompressorInputStream(archive.inputStream())).use { tar ->
                 var entry = tar.nextEntry
                 while (entry != null) {
                     val name = entry.name.substringAfterLast("/")
                     if (!entry.isDirectory && name in wanted) {
-                        val out = File(dir, name); out.outputStream().use { tar.copyTo(it) }
+                        val outFile = File(dir, name); outFile.outputStream().use { tar.copyTo(it) }
                     }
                     entry = tar.nextEntry
                 }
@@ -95,7 +157,21 @@ object ModelPacks {
             }
             Result.success(Unit)
         } catch (e: Exception) {
+            archive.delete()
             Result.failure(e)
         }
+    }
+
+    /** Full download with progress and phase reporting ("downloading"/"verifying"). */
+    fun download(
+        context: Context, pack: ModelPack, onProgress: (Float) -> Unit,
+        isCancelled: () -> Boolean = { false },
+        onPhase: (String) -> Unit = { },
+    ): Result<Unit> {
+        onPhase("downloading")
+        val archive = downloadArchive(context, pack, onProgress, isCancelled)
+        if (archive.isFailure) return Result.failure(archive.exceptionOrNull() ?: IllegalStateException("Download failed"))
+        onPhase("verifying")
+        return extractAndVerify(context, pack, archive.getOrThrow())
     }
 }

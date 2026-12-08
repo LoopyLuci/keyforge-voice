@@ -248,66 +248,87 @@ private fun ModelsTab(prefs: VoicePrefs, modifier: Modifier = Modifier) {
   val scope = rememberCoroutineScope()
   var refresh by remember { mutableIntStateOf(0) }
   val progressMap = remember { mutableStateMapOf<String, Float>() }
-  val preparing = remember { mutableStateMapOf<String, Boolean>() }
+  val phaseMap = remember { mutableStateMapOf<String, String>() }
   val errorMap = remember { mutableStateMapOf<String, String>() }
 
   LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    item {
-      Text(
-        "Voice models download once, then run fully offline on this device. Typing never uses the network.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-      )
-    }
-    items(ModelPacks.catalog) { pack ->
-      val installed = remember(pack.id, refresh) { ModelPacks.isInstalled(context, pack) }
-      val progress = progressMap[pack.id]
-      Card {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          Text(pack.title, style = MaterialTheme.typography.titleMedium)
-          Text(String.format(Locale.US, "%.0f MB download", pack.downloadBytes / (1024.0 * 1024.0)), color = MaterialTheme.colorScheme.onSurfaceVariant)
-          Text(pack.accuracyNote)
-          if (installed) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Text("Installed", modifier = Modifier.weight(1f))
-              if (pack.kind == io.loopyluci.keyforge.voice.PackKind.FINALIZER_MOONSHINE) {
-                if (prefs.finalizerPackId == pack.id) {
-                  Text("Active finalizer", color = MaterialTheme.colorScheme.primary)
-                } else {
-                  TextButton(onClick = { prefs.finalizerPackId = pack.id; refresh++ }) {
-                    Text("Use as finalizer")
-                  }
-                }
-              }
-              TextButton(onClick = { ModelPacks.delete(context, pack); refresh++ }) {
-                Text("Delete")
-              }
-            }
-          } else if (preparing[pack.id] == true || progress != null) {
-            val p = progress ?: 1f
-            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
-            Text(
-              if (preparing[pack.id] == true && p >= 0.999f) "Extracting & verifying model…" else String.format(Locale.US, "Downloading %.0f%%", p * 100f)
-            )
-          } else {
-            Button(onClick = {
-              preparing[pack.id] = true
+      item {
+          Text(
+              "Voice models download once, then run fully offline on this device. Typing never uses the network.",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+      }
+      items(ModelPacks.catalog) { pack ->
+          val installed = remember(pack.id, refresh) { ModelPacks.isInstalled(context, pack) }
+          val progress = progressMap[pack.id]
+          val phase = phaseMap[pack.id] ?: "idle"
+          val cancelRequested = remember(pack.id) { mutableStateOf(false) }
+          val isWorking = phase != "idle"
+          val downloading = phase == "downloading"
+
+          fun startDownload() {
+              cancelRequested.value = false
+              phaseMap[pack.id] = "downloading"
               scope.launch(Dispatchers.IO) {
-                val r = ModelPacks.download(context, pack) { p -> progressMap[pack.id] = p }
-                withContext(Dispatchers.Main) {
-                  preparing.remove(pack.id)
-                  progressMap.remove(pack.id)
-                  if (r.isSuccess) refresh++ else errorMap[pack.id] = r.exceptionOrNull()?.message ?: "Download failed"
-                }
+                  val r = ModelPacks.download(
+                      context, pack,
+                      onProgress = { p -> progressMap[pack.id] = p },
+                      isCancelled = { cancelRequested.value },
+                      onPhase = { ph -> phaseMap[pack.id] = ph })
+                  withContext(Dispatchers.Main) {
+                      phaseMap.remove(pack.id); progressMap.remove(pack.id)
+                      if (r.isSuccess) refresh++ else errorMap[pack.id] = r.exceptionOrNull()?.message ?: "Download failed"
+                  }
               }
-            }) {
-              Text("Download")
-            }
           }
-          errorMap[pack.id]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+          Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(pack.title, style = MaterialTheme.typography.titleMedium)
+                Text(String.format(Locale.US, "%.0f MB download", pack.downloadBytes / (1024.0 * 1024.0)), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(pack.accuracyNote)
+                if (installed) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Installed", modifier = Modifier.weight(1f))
+                        if (pack.kind == io.loopyluci.keyforge.voice.PackKind.FINALIZER_MOONSHINE) {
+                            if (prefs.finalizerPackId == pack.id) {
+                                Text("Active finalizer", color = MaterialTheme.colorScheme.primary)
+                            } else {
+                                TextButton(onClick = { prefs.finalizerPackId = pack.id; refresh++ }) {
+                                    Text("Use as finalizer")
+                                }
+                            }
+                        }
+                        TextButton(onClick = { ModelPacks.delete(context, pack); refresh++ }) {
+                            Text("Delete")
+                        }
+                    }
+                } else if (isWorking) {
+                    val p = progress ?: 0f
+                    LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                    Text(
+                        if (phase == "verifying") "Extracting & verifying model…"
+                        else String.format(Locale.US, "Downloading %.0f%%", p * 100f),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (downloading) {
+                            TextButton(
+                                onClick = { cancelRequested.value = true },
+                                enabled = (progress ?: 0f) < 0.999f
+                            ) { Text("Cancel") }
+                        } else {
+                            TextButton(onClick = { startDownload() }) { Text("Retry") }
+                        }
+                    }
+                } else {
+                    Button(onClick = { startDownload() }) { Text("Download") }
+                }
+                errorMap[pack.id]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
         }
       }
-    }
   }
 }
 
@@ -389,21 +410,26 @@ private fun HistoryTab(prefs: VoicePrefs, modifier: Modifier = Modifier) {
       Text("No dictations yet. Tap a history entry later to copy it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
     } else {
       LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-        items(entries) { e ->
-          Card(
-            Modifier.clickable {
-              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-              cm.setPrimaryClip(ClipData.newPlainText("KeyForge Voice", e.text))
-              Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-            }
-          ) {
-            Column(Modifier.padding(12.dp)) {
-              Text(e.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
-              Text(SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(e.timestampMs)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+              items(entries) { e ->
+                  Card(
+                      Modifier.clickable {
+                          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("KeyForge Voice", e.text))
+                          Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                      }
+                  ) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          Column(Modifier.weight(1f).padding(12.dp)) {
+                              Text(e.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                              Text(SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(e.timestampMs)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          }
+                          TextButton(onClick = { HistoryStore.delete(context, e.id); tick++ }) {
+                              Text("Delete", color = MaterialTheme.colorScheme.error)
+                          }
+                      }
+                  }
+              }
           }
-        }
-      }
     }
   }
 }
